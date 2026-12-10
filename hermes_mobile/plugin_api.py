@@ -158,7 +158,11 @@ def claim_session(body: SessionClaimBody, request: Request) -> Dict[str, Any]:
     skey = body.session_key.strip()
     # session_key is the persistent/stored id the app routes on; prefer it as
     # the canonical route id, falling back to session_id when absent.
-    get_registry().claim(device_id, sid, skey, route_id=(skey or sid))
+    try:
+        get_registry().claim(device_id, sid, skey, route_id=(skey or sid))
+    except Exception as exc:
+        logger.warning("hermes-mobile: session claim write failed: %s", exc)
+        raise HTTPException(status_code=503, detail="session claims unavailable")
     return {"ok": True}
 
 

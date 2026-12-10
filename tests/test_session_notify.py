@@ -52,13 +52,6 @@ def store(tmp_path):
     return DeviceStore(path=tmp_path / "devices.json")
 
 
-@pytest.fixture(autouse=True)
-def _clear_registry():
-    get_registry()._by_id.clear()
-    yield
-    get_registry()._by_id.clear()
-
-
 def _tokened(store, name="phone", token="ExponentPushToken[abc]"):
     device_id, _ = store.create_device(name)
     store.set_push_token(device_id, token)

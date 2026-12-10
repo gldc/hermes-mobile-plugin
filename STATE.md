@@ -6,7 +6,7 @@ _Last updated: 2026-12-10_
 The plugin is tested against three hermes-agent tags:
 - v2026.8.18 (0.20.4)
 - v2026.9.24 (0.21.5), live
-- v1.0.0, not deployed yet. Runtime code needed no changes.
+- v1.0.0, not deployed yet.
 
 The full suite must pass on all three (see README → Development).
 
@@ -31,6 +31,11 @@ Branch protection is not set, so the checks are not yet required to merge.
   `mobile` platform always loads.
 - Push tokens are redacted from logged Expo errors (Expo-shaped tokens in any
   case, escaped or truncated, and the device's own token, truncated too).
+
+## Session claims (unreleased)
+Claims are shared through `mobile/session_claims.json`, so chat pushes work
+whichever process runs the turn. Covered by a two-process test; not yet verified
+on a device.
 
 ## Delivery surfaces (0.21.5)
 - Agent to phone goes through cron only (the `cronjob` tool with

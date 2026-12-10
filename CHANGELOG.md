@@ -4,11 +4,22 @@ All notable changes to hermes-mobile-plugin. Versions match `plugin.yaml`.
 
 ## Unreleased
 
+### Fixed
+- Chat pushes (turn done, approval, clarify) now find the app's session claim.
+  The claim was kept in module memory, which the hooks cannot see: hermes v1.0.0
+  runs turns in the gateway process, not the dashboard process that serves
+  `/session-claim`, and on 0.x the route and the hooks load two separate copies
+  of the module. Claims now live in `<hermes home>/mobile/session_claims.json`
+  (0600, locked and atomically replaced like `devices.json`, 24 h expiry, at most
+  512 entries). `/session-claim` returns 503 if it cannot write the file.
+- Approval pushes on v1.0.0 also match on the hook's `session_id`, because its
+  `session_key` is a gateway routing key that the app never sees.
+
+### Changed
 - CI and tests cover hermes-agent v1.0.0, alongside v2026.8.18 and v2026.9.24.
   The v1.0.0 leg runs Python 3.14 with dependencies from the core's `uv.lock`.
   The tests import `resolve_send_target` and `_send_via_adapter` from their new
-  `gateway.outbound` modules, falling back to the 0.x locations. No runtime code
-  changed.
+  `gateway.outbound` modules, falling back to the 0.x locations.
 - Each CI leg now checks that the upstream tag still names the pinned commit,
   because v1.0.0's `pyproject.toml` version reads `0.0.0`.
 

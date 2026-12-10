@@ -45,8 +45,7 @@ def register_all(ctx, store: Optional[DeviceStore] = None) -> None:
 
     # 4. Session-stop push notifier — pings paired devices when a
     #    mobile-originated run stops / needs approval (and finished cron
-    #    runs), wiring the same in-process registry the /session-claim
-    #    route uses.
+    #    runs), reading the claims file the /session-claim route writes.
     _register_session_notify(ctx, store)
 
 
