@@ -14,6 +14,8 @@ All notable changes to hermes-mobile-plugin. Versions match `plugin.yaml`.
   512 entries). `/session-claim` returns 503 if it cannot write the file.
 - Approval pushes on v1.0.0 also match on the hook's `session_id`, because its
   `session_key` is a gateway routing key that the app never sees.
+- The approval push is sent in the background, so a slow Expo call no longer
+  delays the in-app approval card.
 
 ### Changed
 - CI and tests cover hermes-agent v1.0.0, alongside v2026.8.18 and v2026.9.24.

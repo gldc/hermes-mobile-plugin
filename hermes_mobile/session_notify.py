@@ -84,7 +84,8 @@ class SessionClaimRegistry:
 
         Ids longer than any hermes mints are ignored. Expired claims are dropped
         on every write, and beyond ``max_entries`` the oldest go first. Raises
-        if the file cannot be locked or written.
+        if the file cannot be locked or written, or on a read error that may be
+        transient (writing then would wipe every other claim).
         """
         if not device_id:
             return
@@ -102,7 +103,15 @@ class SessionClaimRegistry:
 
     def resolve(self, *ids: Optional[str]) -> Optional[tuple[str, str]]:
         """First non-expired match → (device_id, route_id), else None."""
-        claims = self._load()
+        try:
+            claims = self._load()
+        except OSError:
+            logger.warning(
+                "hermes-mobile: could not read session claims file %s",
+                self._path,
+                exc_info=True,
+            )
+            return None
         now = self._clock()
         for i in ids:
             if not i:
@@ -113,8 +122,8 @@ class SessionClaimRegistry:
         return None
 
     def _load(self) -> dict[str, tuple[str, str, float]]:
-        """The claims on disk; empty when the file is missing or unreadable
-        (the next claim replaces it)."""
+        """The claims on disk; empty when the file is missing, corrupt or not
+        ours to read (the next claim replaces it). Other ``OSError``s raise."""
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
             return {
@@ -123,7 +132,7 @@ class SessionClaimRegistry:
             }
         except FileNotFoundError:
             return {}
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        except (PermissionError, ValueError, TypeError, KeyError, AttributeError):
             logger.warning(
                 "hermes-mobile: ignoring unreadable session claims file %s",
                 self._path,
@@ -175,7 +184,7 @@ class ClarifyPushGate:
 
 def _run_in_background(fn: Callable[[], None]) -> None:
     """Fire-and-forget on a daemon thread: the agent never waits on Expo."""
-    threading.Thread(target=fn, name="hermes-mobile-clarify-push", daemon=True).start()
+    threading.Thread(target=fn, name="hermes-mobile-push", daemon=True).start()
 
 
 def _enabled() -> bool:
@@ -298,8 +307,15 @@ class SessionNotifier:
             "hermes-mobile: session-notify approval claimed by device %s -> notifying",
             device_id,
         )
-        self._fan_out(
-            APPROVAL_BODY, "approval_request", device_id=device_id, session_id=route_id
+        # Off-thread: core fires this hook before it shows the in-app card, so a
+        # slow Expo call would hold the card back.
+        self._background(
+            lambda: self._safe_fan_out(
+                APPROVAL_BODY,
+                "approval_request",
+                device_id=device_id,
+                session_id=route_id,
+            )
         )
 
     def on_pre_tool_call(

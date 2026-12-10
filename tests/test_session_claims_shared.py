@@ -8,6 +8,7 @@ on 0.x the dashboard process but under a second import of this package
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import stat
@@ -132,7 +133,9 @@ def test_approval_resolves_by_session_id_when_the_key_is_a_gateway_route(home):
     SessionClaimRegistry().claim(device_id, "SID", route_id="SID")
     push = RecordingPush()
 
-    SessionNotifier(store=store, push=push).on_pre_approval_request(
+    SessionNotifier(
+        store=store, push=push, background=lambda fn: fn()
+    ).on_pre_approval_request(
         session_key="agent:main:local:dm:SID", session_id="SID", surface="gateway"
     )
 
@@ -188,3 +191,39 @@ def test_a_malformed_file_never_raises_and_is_replaced(home, content):
     assert registry.resolve("SID") is None
     registry.claim("dev", "SID")
     assert registry.resolve("SID") == ("dev", "SID")
+
+
+def _fail_reads_of_the_claims_file(monkeypatch, error: OSError) -> None:
+    real_read_text = Path.read_text
+
+    def read_text(self, *args, **kwargs):
+        if self.name == "session_claims.json":
+            raise error
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+
+
+def test_a_transient_read_error_does_not_wipe_the_claims(home, monkeypatch):
+    registry = SessionClaimRegistry()
+    registry.claim("dev", "KEPT")
+
+    with monkeypatch.context() as patch:
+        _fail_reads_of_the_claims_file(patch, OSError(errno.EIO, "I/O error"))
+        assert registry.resolve("KEPT") is None  # the hooks never see it raise
+        with pytest.raises(OSError):
+            registry.claim("dev", "NEW")
+
+    assert _ids_on_disk(home) == {"KEPT"}
+
+
+def test_a_file_we_may_not_read_is_replaced(home, monkeypatch):
+    registry = SessionClaimRegistry()
+    registry.claim("dev", "LOST")
+
+    with monkeypatch.context() as patch:
+        _fail_reads_of_the_claims_file(patch, PermissionError(errno.EACCES, "denied"))
+        assert registry.resolve("LOST") is None
+        registry.claim("dev", "NEW")
+
+    assert _ids_on_disk(home) == {"NEW"}

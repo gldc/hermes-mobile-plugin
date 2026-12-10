@@ -45,6 +45,8 @@ on a device.
 - `hermes send -t mobile:<id>` runs from a shell as the gateway user.
 
 ## Known gaps / follow-ups
+- Chat pushes can stop after context compression rotates `agent.session_id`: the
+  claim is for the old id, until the app re-claims.
 - `hermes send -t mobile` (bare, no id) reads the gateway config's
   `platforms.mobile.home_channel`, not `MOBILE_HOME_CHANNEL`. Pass the id
   explicitly.

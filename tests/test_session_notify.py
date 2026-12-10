@@ -156,7 +156,9 @@ def test_approval_pushes_for_claimed_gateway_session(store):
     dev = _tokened(store)
     push = RecordingPush()
     get_registry().claim(dev, "SID", "SKEY", route_id="SKEY")
-    n = SessionNotifier(store=store, push=push, registry=get_registry())
+    n = SessionNotifier(
+        store=store, push=push, registry=get_registry(), background=_sync
+    )
     n.on_pre_approval_request(session_key="SKEY", surface="gateway")
     assert len(push.sent) == 1
     assert push.sent[0]["token"] == "ExponentPushToken[abc]"
@@ -168,7 +170,9 @@ def test_approval_skips_non_gateway_surface(store):
     _tokened(store)
     push = RecordingPush()
     get_registry().claim("dev-x", "SKEY")
-    n = SessionNotifier(store=store, push=push, registry=get_registry())
+    n = SessionNotifier(
+        store=store, push=push, registry=get_registry(), background=_sync
+    )
     n.on_pre_approval_request(session_key="SKEY", surface="cli")
     assert push.sent == []
 
@@ -254,7 +258,9 @@ def test_coalesced_approval_follower_does_not_push(store):
     dev = _tokened(store)
     push = RecordingPush()
     get_registry().claim(dev, "SID", "SKEY", route_id="SKEY")
-    n = SessionNotifier(store=store, push=push, registry=get_registry())
+    n = SessionNotifier(
+        store=store, push=push, registry=get_registry(), background=_sync
+    )
     n.on_pre_approval_request(
         session_key="SKEY", surface="gateway", command="rm -rf /tmp/x", coalesced=True
     )
@@ -439,3 +445,27 @@ def test_clarify_respects_disable_toggle(store, monkeypatch):
     )
     assert n.on_pre_tool_call(tool_name="clarify", session_id="SID") is None
     assert push.sent == []
+
+
+def test_approval_push_does_not_delay_the_hook(store):
+    # Core fires pre_approval_request before it shows the in-app card, so a slow
+    # Expo call here would hold the card back.
+    dev = _tokened(store)
+    get_registry().claim(dev, "SKEY")
+    release, sent = threading.Event(), threading.Event()
+
+    class SlowPush:
+        def send(self, token, title="Hermes", body=None, data=None):
+            release.wait(5)
+            sent.set()
+            return True
+
+    n = SessionNotifier(store=store, push=SlowPush(), registry=get_registry())
+    started = time.monotonic()
+    n.on_pre_approval_request(session_key="SKEY", surface="gateway")
+    elapsed = time.monotonic() - started
+    still_sending = not sent.is_set()
+    release.set()
+
+    assert sent.wait(5)
+    assert still_sending and elapsed < 1
