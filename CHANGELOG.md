@@ -2,6 +2,16 @@
 
 All notable changes to hermes-mobile-plugin. Versions match `plugin.yaml`.
 
+## Unreleased
+
+- CI and tests cover hermes-agent v1.0.0, alongside v2026.8.18 and v2026.9.24.
+  The v1.0.0 leg runs Python 3.14 with dependencies from the core's `uv.lock`.
+  The tests import `resolve_send_target` and `_send_via_adapter` from their new
+  `gateway.outbound` modules, falling back to the 0.x locations. No runtime code
+  changed.
+- Each CI leg now checks that the upstream tag still names the pinned commit,
+  because v1.0.0's `pyproject.toml` version reads `0.0.0`.
+
 ## 0.2.1 — 2026-09-29
 
 ### Fixed

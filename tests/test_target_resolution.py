@@ -1,10 +1,11 @@
 """Explicit ``mobile:<device_id>`` targets — parser, validator, standalone sender.
 
 hermes resolves ``hermes send -t mobile:<id>`` and cron ``deliver=mobile:<id>``
-through ``resolve_send_target`` (0.21.5 ``tools/send_message_targets.py``; 0.20.4
-``tools/send_message_tool.py``). A plugin platform is only resolvable there through
-its PlatformEntry ``parse_target_ref_fn``; a 16-hex device id matches none of the
-core's built-in heuristics, so without a parser the CLI fails with "Could not
+through ``resolve_send_target`` (v1.0.0 ``gateway/outbound/targets.py``; 0.21.5
+``tools/send_message_targets.py``; 0.20.4 ``tools/send_message_tool.py``). A plugin
+platform is only resolvable there through its PlatformEntry
+``parse_target_ref_fn``; a 16-hex device id matches none of the core's built-in
+heuristics, so without a parser the CLI fails with "Could not
 resolve". Once a parser is registered, cron's ``pass_unresolved_references``
 becomes strict for this platform, so the parser must accept every id
 ``DeviceStore.create_device`` can mint.
@@ -493,11 +494,22 @@ def test_standalone_sender_root_writes_a_tree_root_already_owns(
 
 
 def _core_resolve_send_target():
-    try:  # 0.21.x
-        from tools.send_message_targets import resolve_send_target
-    except ImportError:  # 0.20.x
-        from tools.send_message_tool import resolve_send_target
+    try:  # v1.0.0
+        from gateway.outbound.targets import resolve_send_target
+    except ImportError:
+        try:  # 0.21.x
+            from tools.send_message_targets import resolve_send_target
+        except ImportError:  # 0.20.x
+            from tools.send_message_tool import resolve_send_target
     return resolve_send_target
+
+
+def _core_send_via_adapter():
+    try:  # v1.0.0
+        from gateway.outbound.send import _send_via_adapter
+    except ImportError:  # 0.20.x, 0.21.x
+        from tools.send_message_tool import _send_via_adapter
+    return _send_via_adapter
 
 
 @pytest.fixture
@@ -568,11 +580,11 @@ def test_core_out_of_process_send_uses_our_standalone_sender(
     # _send_via_adapter finds no live adapter and must fall back to
     # PlatformEntry.standalone_sender_fn — the mailbox lands under HERMES_HOME.
     from gateway.config import Platform
-    from tools.send_message_tool import _send_via_adapter
 
+    send_via_adapter = _core_send_via_adapter()
     device_id, _ = registered_mobile.create_device("iphone")
     result = run(
-        _send_via_adapter(
+        send_via_adapter(
             Platform("mobile"), PlatformConfig(enabled=True), device_id, "hello"
         )
     )

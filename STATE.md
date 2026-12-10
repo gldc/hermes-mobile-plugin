@@ -1,13 +1,14 @@
 # State
 
-_Last updated: 2026-09-29_
+_Last updated: 2026-12-10_
 
 ## Supported cores
-The plugin is tested against the two hermes-agent tags that dc1-1 can run:
-- v2026.8.18 (0.20.4), the rollback image
+The plugin is tested against three hermes-agent tags:
+- v2026.8.18 (0.20.4)
 - v2026.9.24 (0.21.5), live
+- v1.0.0, not deployed yet. Runtime code needed no changes.
 
-The full suite must pass on both (see README → Development).
+The full suite must pass on all three (see README → Development).
 
 ## CI
 Done in #11 (review F7). `.github/workflows/ci.yml` runs on every PR and push to
@@ -15,6 +16,8 @@ Done in #11 (review F7). `.github/workflows/ci.yml` runs on every PR and push to
 - `pytest (hermes v2026.8.18)` and `pytest (hermes v2026.9.24)`: the upstream
   core at its pinned tag commit, with the core's pyproject dependencies, on
   Python 3.13.
+- `pytest (hermes v1.0.0)`: the same, on Python 3.14 with the core's locked
+  dependencies.
 - `ruff`: `check` and `format --check`.
 Branch protection is not set, so the checks are not yet required to merge.
 
