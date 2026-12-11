@@ -173,8 +173,9 @@ not a push-delivery failure).
 ## Development
 
 ```sh
-# hermes-agent source on PYTHONPATH (read-only); run at BOTH supported tags:
-for T in v2026.8.18 v2026.9.24; do
+# hermes-agent source on PYTHONPATH (read-only); run at EVERY supported tag.
+# v1.0.0 needs a Python 3.14 env synced from its uv.lock (see ci.yml).
+for T in v2026.8.18 v2026.9.24 v1.0.0; do
   D="$HOME/.cache/hermes-core/${T}"; mkdir -p "$D"
   git -C /path/to/hermes-agent archive "${T}" | tar -x -C "$D"
   PYTHONPATH="$D" python -m pytest tests/ -q
@@ -185,8 +186,9 @@ HERMES_MOBILE_LOCKTEST_DIR=/mnt/user/appdata/hermes-locktest python -m pytest te
 
 CI (`.github/workflows/ci.yml`) runs the same loop on every PR and push to `main`.
 Each core is a matrix leg: upstream `NousResearch/hermes-agent` at the tag's pinned
-commit on `PYTHONPATH`, with the core's own `pyproject.toml` dependencies installed,
-Python 3.13. A separate job runs `ruff check .` and `ruff format --check .`
+commit on `PYTHONPATH`, with the core's own dependencies installed: from
+`pyproject.toml` on Python 3.13 for the 0.x tags, and from `uv.lock` on Python 3.14
+for v1.0.0. A separate job runs `ruff check .` and `ruff format --check .`
 (ruff 0.14.10).
 
 Layout: `hermes_mobile/` (device_store, auth_provider, cli, push,

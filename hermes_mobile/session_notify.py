@@ -2,21 +2,23 @@
 
 Pings paired devices when a mobile-originated run stops / needs approval / asks a
 clarify question, or a cron run finishes. Device attribution comes from a plugin-owned session-claim
-route (the app calls it after session.create/resume); the hooks resolve the
-resulting in-process registry. No gateway import at module top, so this loads in
+route (the app calls it after session.create/resume); the hooks resolve it from a
+file both processes share. No gateway import at module top, so this loads in
 every host process; gateway-only helpers are imported lazily. Best-effort:
 failures are logged and never affect the agent run.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
 import time
+from pathlib import Path
 from typing import Callable, List, Optional
 
-from .device_store import DeviceStore
+from .device_store import DeviceStore, default_devices_path
 from .push import ExpoPush
 
 logger = logging.getLogger(__name__)
@@ -26,6 +28,10 @@ APPROVAL_BODY = "Hermes needs your approval"
 CLARIFY_BODY = "Hermes has a question"
 _DISABLED_VALUES = {"0", "false", "no", "off"}
 _DEFAULT_TTL_SECONDS = 24 * 60 * 60
+_CLAIMS_FILENAME = "session_claims.json"
+_MAX_CLAIMS = 512
+_MAX_ID_CHARS = 256
+_CLAIM_LOCK_TIMEOUT = 2.0
 #: One clarify push per (device, route session) per window. At 0.21.5 a clarify whose
 #: attached clients are ALL pre-capabilities builds resolves empty at once and the model
 #: may re-ask in a loop; with NO client attached it waits in open_requests for the
@@ -35,15 +41,36 @@ _GATE_MEMORY_SECONDS = 60 * 60
 
 
 class SessionClaimRegistry:
-    """In-process, thread-safe TTL map: session_id / session_key -> device_id."""
+    """TTL map: session_id / session_key -> device_id, kept in a file so that
+    every process sharing the hermes home sees it.
+
+    The ``/session-claim`` route writes it from the dashboard process. The hooks
+    read it wherever the turn runs: the gateway process on hermes v1.0.0; on 0.x
+    the dashboard process, but through a second import of this package, so
+    module memory is not shared there either.
+
+    ``<hermes home>/mobile/session_claims.json``, written with DeviceStore's
+    lock and atomic replace (0600, root hands ownership back). Reads take no
+    lock, so a hook never waits on a writer.
+    """
 
     def __init__(
-        self, ttl_seconds: int = _DEFAULT_TTL_SECONDS, clock=time.monotonic
+        self,
+        ttl_seconds: int = _DEFAULT_TTL_SECONDS,
+        clock: Callable[[], float] = time.time,  # wall clock: expiry is shared
+        path: Optional[Path] = None,
+        max_entries: int = _MAX_CLAIMS,
     ) -> None:
         self._ttl = ttl_seconds
         self._clock = clock
-        self._lock = threading.Lock()
-        self._by_id: dict[str, tuple[str, str, float]] = {}
+        self._max = max_entries
+        self._path = (
+            Path(path)
+            if path is not None
+            else default_devices_path().with_name(_CLAIMS_FILENAME)
+        )
+        # Used only for its file primitives (_locked, _save) on our own path.
+        self._file = DeviceStore(path=self._path, lock_timeout=_CLAIM_LOCK_TIMEOUT)
 
     def claim(
         self, device_id: str, *ids: Optional[str], route_id: Optional[str] = None
@@ -54,35 +81,77 @@ class SessionClaimRegistry:
         `session_key`); when omitted it falls back to the first non-empty id.
         Retaining it lets `on_session_end` (which sees only the live id) emit
         the stored id deterministically.
+
+        Ids longer than any hermes mints are ignored. Expired claims are dropped
+        on every write, and beyond ``max_entries`` the oldest go first. Raises
+        if the file cannot be locked or written, or on a read error that may be
+        transient (writing then would wipe every other claim).
         """
         if not device_id:
             return
-        route = (route_id or next((str(i) for i in ids if i), "")) or ""
-        expires = self._clock() + self._ttl
-        with self._lock:
-            for i in ids:
-                if i:
-                    self._by_id[str(i)] = (device_id, route, expires)
+        keys = [str(i) for i in ids if i and len(str(i)) <= _MAX_ID_CHARS]
+        if not keys:
+            return
+        route = str(route_id or keys[0])[:_MAX_ID_CHARS]
+        with self._file._locked():
+            now = self._clock()
+            claims = {k: v for k, v in self._load().items() if v[2] > now}
+            for key in keys:
+                claims[key] = (device_id, route, now + self._ttl)
+            newest = sorted(claims.items(), key=lambda item: item[1][2])
+            self._file._save({"version": 1, "claims": dict(newest[-self._max :])})
 
     def resolve(self, *ids: Optional[str]) -> Optional[tuple[str, str]]:
         """First non-expired match → (device_id, route_id), else None."""
-        now = self._clock()
-        with self._lock:
-            for i in ids:
-                if not i:
-                    continue
-                hit = self._by_id.get(str(i))
-                if hit is not None and hit[2] > now:
-                    return (hit[0], hit[1])
+        try:
+            claims = self._load()
+        except OSError:
+            logger.warning(
+                "hermes-mobile: could not read session claims file %s",
+                self._path,
+                exc_info=True,
+            )
             return None
+        now = self._clock()
+        for i in ids:
+            if not i:
+                continue
+            hit = claims.get(str(i))
+            if hit is not None and hit[2] > now:
+                return (hit[0], hit[1])
+        return None
+
+    def _load(self) -> dict[str, tuple[str, str, float]]:
+        """The claims on disk; empty when the file is missing, corrupt or not
+        ours to read (the next claim replaces it). Other ``OSError``s raise."""
+        try:
+            data = json.loads(self._path.read_text(encoding="utf-8"))
+            return {
+                key: (str(device_id), str(route), float(expires))
+                for key, (device_id, route, expires) in data["claims"].items()
+            }
+        except FileNotFoundError:
+            return {}
+        except (PermissionError, ValueError, TypeError, KeyError, AttributeError):
+            logger.warning(
+                "hermes-mobile: ignoring unreadable session claims file %s",
+                self._path,
+                exc_info=True,
+            )
+            return {}
 
 
-_registry = SessionClaimRegistry()
+_registry: Optional[SessionClaimRegistry] = None
+_registry_guard = threading.Lock()
 
 
 def get_registry() -> SessionClaimRegistry:
-    """The process-wide registry shared by the session-claim route and hooks."""
-    return _registry
+    """The registry for this hermes home, used by the session-claim route and hooks."""
+    global _registry
+    with _registry_guard:
+        if _registry is None:
+            _registry = SessionClaimRegistry()
+        return _registry
 
 
 class ClarifyPushGate:
@@ -115,7 +184,7 @@ class ClarifyPushGate:
 
 def _run_in_background(fn: Callable[[], None]) -> None:
     """Fire-and-forget on a daemon thread: the agent never waits on Expo."""
-    threading.Thread(target=fn, name="hermes-mobile-clarify-push", daemon=True).start()
+    threading.Thread(target=fn, name="hermes-mobile-push", daemon=True).start()
 
 
 def _enabled() -> bool:
@@ -207,6 +276,7 @@ class SessionNotifier:
         session_key: Optional[str] = None,
         surface: Optional[str] = None,
         coalesced: bool = False,
+        session_id: Optional[str] = None,
         **_,
     ) -> None:
         if not _enabled() or surface != "gateway":
@@ -221,12 +291,15 @@ class SessionNotifier:
                 session_key,
             )
             return
-        hit = self._registry.resolve(session_key)
+        # v1.0.0 keys app sessions by a gateway route ("agent:main:local:dm:<id>")
+        # the app never sees, so fall back to the session id the hook also carries.
+        hit = self._registry.resolve(session_key, session_id)
         if hit is None:
             logger.debug(
                 "hermes-mobile: session-notify approval unclaimed "
-                "(session_key=%s); skipping",
+                "(session_key=%s session_id=%s); skipping",
                 session_key,
+                session_id,
             )
             return
         device_id, route_id = hit
@@ -234,8 +307,15 @@ class SessionNotifier:
             "hermes-mobile: session-notify approval claimed by device %s -> notifying",
             device_id,
         )
-        self._fan_out(
-            APPROVAL_BODY, "approval_request", device_id=device_id, session_id=route_id
+        # Off-thread: core fires this hook before it shows the in-app card, so a
+        # slow Expo call would hold the card back.
+        self._background(
+            lambda: self._safe_fan_out(
+                APPROVAL_BODY,
+                "approval_request",
+                device_id=device_id,
+                session_id=route_id,
+            )
         )
 
     def on_pre_tool_call(

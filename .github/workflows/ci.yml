@@ -1,8 +1,9 @@
-# Full suite against BOTH hermes-agent cores the plugin ships against, plus ruff.
+# Full suite against every hermes-agent core the plugin supports, plus ruff.
 #
 # Mirrors README → Development: the core is NOT installed; its source tree goes on
 # PYTHONPATH (read-only), with the core's own pinned runtime dependencies installed
-# from its pyproject.toml. Cores are fetched from the public upstream repo at the
+# from its pyproject.toml (0.x) or its uv.lock (v1.0.0, whose pyproject.toml does
+# not resolve with `uv pip install -r`). Cores are fetched from the public upstream repo at the
 # tag's commit (pinned by SHA so a moved tag cannot change what we test).
 name: CI
 
@@ -30,9 +31,18 @@ jobs:
           - core: v2026.8.18 # 0.20.4 — dc1-1 rollback image
             sha: e624e9fde561e1add9388384012b295fde669ade
             version: 0.20.4
+            python: "3.13"
+            deps: pyproject
           - core: v2026.9.24 # 0.21.5 — dc1-1 live
             sha: f97608f178d1ffeca59860195ab7da295f7c8e5f
             version: 0.21.5
+            python: "3.13"
+            deps: pyproject
+          - core: v1.0.0
+            sha: 2e0157dd930767521e3f9ed1a7f61a7b59a0576d
+            version: 0.0.0 # upstream's placeholder; the tag check identifies the release
+            python: "3.14"
+            deps: lock
     steps:
       - name: Check out plugin
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,24 +57,44 @@ jobs:
           path: .hermes-core
           persist-credentials: false
 
+      # The pyproject version alone cannot identify v1.0.0 (it reads 0.0.0), so
+      # also require that upstream's tag still names the pinned commit.
       - name: Verify core version
         env:
+          TAG: ${{ matrix.core }}
+          SHA: ${{ matrix.sha }}
           EXPECTED: ${{ matrix.version }}
         run: |
+          # An annotated tag lists its commit on the peeled "^{}" line, sorted last.
+          tagged="$(git ls-remote https://github.com/NousResearch/hermes-agent "refs/tags/${TAG}" "refs/tags/${TAG}^{}" | tail -n 1 | cut -f 1)"
+          head="$(git -C .hermes-core rev-parse HEAD)"
+          echo "tag ${TAG}: ${tagged}; checked out: ${head}"
+          test "${tagged}" = "${SHA}"
+          test "${head}" = "${SHA}"
           actual="$(sed -n 's/^version = "\(.*\)"$/\1/p' .hermes-core/pyproject.toml)"
           echo "hermes-agent version: ${actual}"
           test "${actual}" = "${EXPECTED}"
 
-      - name: Set up uv + Python 3.13
+      - name: Set up uv + Python ${{ matrix.python }}
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           version: "0.11.8"
-          python-version: "3.13"
+          python-version: ${{ matrix.python }}
           activate-environment: true
           enable-cache: false
 
       - name: Install the core's runtime dependencies
+        if: matrix.deps == 'pyproject'
         run: uv pip install -r .hermes-core/pyproject.toml "pytest==9.1.1"
+
+      # `uv sync` is exact, so the test-only packages go in afterwards. pyyaml:
+      # without it the plugin.yaml tests skip.
+      - name: Install the core's locked dependencies
+        if: matrix.deps == 'lock'
+        run: |
+          UV_PROJECT_ENVIRONMENT="${VIRTUAL_ENV}" uv sync --project .hermes-core \
+            --frozen --no-install-project --extra all --extra messaging
+          uv pip install "pytest==9.1.1" "pyyaml==6.0.3"
 
       - name: pytest
         run: PYTHONPATH="${GITHUB_WORKSPACE}/.hermes-core" python -m pytest tests/ -q -rs
